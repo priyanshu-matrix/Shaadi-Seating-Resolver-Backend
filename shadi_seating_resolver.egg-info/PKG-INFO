@@ -1,0 +1,27 @@
+Metadata-Version: 2.4
+Name: shadi-seating-resolver
+Version: 0.1.0
+Summary: Shadi Seating Resolver — FastAPI MVC Backend with Spatial Graph Engine, Single-Shot Gemini Vision POI Tagger, and OR-Tools CP-SAT Solver
+Requires-Python: <3.14,>=3.12
+Description-Content-Type: text/markdown
+Requires-Dist: fastapi>=0.115.0
+Requires-Dist: uvicorn[standard]>=0.32.0
+Requires-Dist: pydantic>=2.9.0
+Requires-Dist: pydantic-settings>=2.6.0
+Requires-Dist: sqlalchemy>=2.0.35
+Requires-Dist: shapely>=2.0.6
+Requires-Dist: networkx>=3.3
+Requires-Dist: numpy>=2.0.0
+Requires-Dist: Pillow>=10.4.0
+Requires-Dist: ortools>=9.11.4210
+Requires-Dist: httpx>=0.27.2
+Provides-Extra: dev
+Requires-Dist: pytest>=8.3.0; extra == "dev"
+Requires-Dist: pytest-asyncio>=0.24.0; extra == "dev"
+Provides-Extra: aws
+Requires-Dist: boto3>=1.35.0; extra == "aws"
+Requires-Dist: geoalchemy2>=0.15.2; extra == "aws"
+Requires-Dist: psycopg[binary]>=3.2.0; extra == "aws"
+Requires-Dist: alembic>=1.13.3; extra == "aws"
+Provides-Extra: cv
+Requires-Dist: opencv-python-headless>=4.10.0; extra == "cv"
