@@ -151,3 +151,21 @@ class FloorplanApproveResponseView(BaseModel):
     pillar_blocked_tables: int
     bottleneck_warnings: list[BottleneckWarningView] = Field(default_factory=list)
     step_functions_resumed: bool = False
+
+
+class MediaAnalysisResponseView(BaseModel):
+    """Response returned by POST /v1/events/{id}/scan/analyze-media."""
+
+    event_id: str
+    floorplan_status: str
+    media_kind: str
+    view_mode: Literal["overhead", "perspective"]
+    view_ratio: float | None = None
+    scale_m_per_px: float | None = None
+    yolo_counts: dict[str, int] = Field(default_factory=dict)
+    bytetrack_unique_counts: dict[str, int] | None = None
+    tables_detected: int
+    chairs_detected: int
+    assumed_pois: list[str] = Field(default_factory=list)
+    auto_approved: bool = False
+    floorplan: FloorplanGeoJSONView

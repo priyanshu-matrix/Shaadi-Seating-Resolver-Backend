@@ -1,8 +1,8 @@
 """REST endpoints for Event lifecycle, Presigned S3 Scans, BEV Tagging, and Floorplan HITL."""
 
-from typing import Any
+from typing import Any, Literal
 
-from fastapi import APIRouter, Depends, Header, status
+from fastapi import APIRouter, Depends, File, Header, Query, UploadFile, status
 from sqlalchemy.orm import Session
 
 from app.controllers.event_controller import EventController
@@ -22,6 +22,7 @@ from app.views.floorplan_views import (
     FloorplanApproveResponseView,
     FloorplanGeoJSONView,
     HITLApproveRequest,
+    MediaAnalysisResponseView,
 )
 
 
@@ -72,6 +73,47 @@ def tag_and_vectorize_bev(
     return FloorplanController(db, live_state).tag_and_vectorize_bev(
         event_id, payload, gemini_api_key=x_gemini_api_key
     )
+
+
+@router.post("/{event_id}/scan/analyze-media", response_model=MediaAnalysisResponseView)
+async def analyze_scan_media(
+    event_id: str,
+    file: UploadFile = File(...),
+    view: Literal["auto", "overhead", "perspective"] = Query(default="auto"),
+    conf: float = Query(default=0.25, gt=0.01, le=0.95),
+    hfov: float | None = Query(default=None, gt=10.0, le=170.0),
+    auto_approve: bool = Query(default=False),
+    x_gemini_api_key: str | None = Header(default=None, alias="X-Gemini-Api-Key"),
+    _claims: dict[str, Any] = Depends(require_roles("HOST", "PLANNER")),
+    db: Session = Depends(get_db),
+    live_state: ShadiLiveStateRepository = Depends(get_live_state_repo),
+) -> MediaAnalysisResponseView:
+    """
+    Upload a venue photo or walkthrough video and run YOLO11x + SAHI + Depth Anything V2 +
+    ByteTrack to populate tables, capacities, real chair coordinates, and zones in the database.
+    """
+    media_bytes = await file.read()
+    res = FloorplanController(db, live_state).analyze_media(
+        event_id=event_id,
+        media_bytes=media_bytes,
+        filename=file.filename or "upload.jpg",
+        view_flag=view,
+        conf=conf,
+        hfov_override=hfov,
+        auto_approve=auto_approve,
+        gemini_api_key=x_gemini_api_key,
+    )
+    if auto_approve:
+        await ws_manager.broadcast_event(
+            event_id,
+            "FLOORPLAN_APPROVED",
+            {
+                "tables_evaluated": res.tables_detected,
+                "chairs_detected": res.chairs_detected,
+                "view_mode": res.view_mode,
+            },
+        )
+    return res
 
 
 @router.get("/{event_id}/floorplan", response_model=FloorplanGeoJSONView)

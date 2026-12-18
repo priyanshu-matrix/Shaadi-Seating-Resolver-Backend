@@ -41,6 +41,7 @@ class SeatAssignmentView(BaseModel):
     is_elderly: bool
     seat_weight: int
     seat_index: int
+    seat_xy: list[float] | None = None
 
 
 class TableAssignmentSummaryView(BaseModel):
@@ -52,6 +53,7 @@ class TableAssignmentSummaryView(BaseModel):
     used_seat_weight: int
     wheelchair_accessible: bool
     pillar_blocked_stage: bool
+    chair_positions: list[list[float]] = Field(default_factory=list)
     guests: list[SeatAssignmentView]
 
 

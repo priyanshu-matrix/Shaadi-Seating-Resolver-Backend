@@ -24,6 +24,7 @@ from app.views.floorplan_views import (
     HITLApproveRequest,
     HITLTableInput,
     HITLZoneInput,
+    MediaAnalysisResponseView,
 )
 from app.views.rsvp_views import (
     BulkRSVPRequest,
@@ -66,6 +67,7 @@ __all__ = [
     "BottleneckWarningView",
     "FloorplanGeoJSONView",
     "FloorplanApproveResponseView",
+    "MediaAnalysisResponseView",
     "GuestPartyInput",
     "GuestInput",
     "GuestConstraintInput",

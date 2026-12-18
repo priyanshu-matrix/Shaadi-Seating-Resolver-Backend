@@ -1,6 +1,8 @@
 """Floorplan Controller: Pipeline A (Gemini POI Tagging + Snapping) & Pipeline B (Spatial Engine + HITL)."""
 
 import base64
+from pathlib import Path
+import tempfile
 from typing import Any
 
 from fastapi import HTTPException, status
@@ -35,6 +37,7 @@ from app.views.floorplan_views import (
     FloorplanApproveResponseView,
     FloorplanGeoJSONView,
     HITLApproveRequest,
+    MediaAnalysisResponseView,
 )
 
 
@@ -233,6 +236,7 @@ class FloorplanController:
                         "dist_washroom_m": t.dist_washroom_m,
                         "dist_speaker_m": t.dist_speaker_m,
                         "crowd_congestion_score": t.crowd_congestion_score,
+                        "chair_positions": t.chair_positions or [],
                     },
                 }
             )
@@ -401,4 +405,124 @@ class FloorplanController:
             pillar_blocked_tables=blocked_count,
             bottleneck_warnings=warnings_view,
             step_functions_resumed=sfn_resumed,
+        )
+
+    def analyze_media(
+        self,
+        event_id: str,
+        media_bytes: bytes,
+        filename: str,
+        view_flag: str = "auto",
+        conf: float = 0.25,
+        hfov_override: float | None = None,
+        auto_approve: bool = False,
+        gemini_api_key: str | None = None,
+    ) -> MediaAnalysisResponseView:
+        """
+        Run production YOLO11x + SAHI + Depth Anything V2 + ByteTrack perception on an uploaded
+        photo or walkthrough video, persisting tables, capacities, real chair_positions, and zones.
+        """
+        from app.engines.perception.pipeline import IMAGE_EXTS, VIDEO_EXTS, analyze_media_file
+
+        event = self._get_event_or_404(event_id)
+        suffix = Path(filename or "upload.jpg").suffix.lower()
+        if suffix not in (IMAGE_EXTS | VIDEO_EXTS):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Unsupported media file type '{suffix}'. Supported: {sorted(IMAGE_EXTS | VIDEO_EXTS)}",
+            )
+
+        with tempfile.NamedTemporaryFile(suffix=suffix, delete=True) as tmp:
+            tmp.write(media_bytes)
+            tmp.flush()
+            result = analyze_media_file(
+                media_path=Path(tmp.name),
+                view_flag=view_flag,
+                conf=conf,
+                hfov_override=hfov_override,
+                gemini_api_key=gemini_api_key,
+            )
+
+        layout = result.layout
+        hall_poly = simplify_and_orthogonalize_polygon(Polygon(layout.hall_boundary["coordinates"][0]))
+        event.hall_boundary = polygon_to_geojson(hall_poly)
+        if result.scale_m_per_px is not None:
+            event.scale_meters_per_pixel = result.scale_m_per_px
+
+        self.db.execute(delete(VenueZone).where(VenueZone.event_id == event_id))
+        self.db.execute(delete(VenueTable).where(VenueTable.event_id == event_id))
+
+        class_by_poly = {p.poly_id: p for p in layout.mock_gemini_response.polygons}
+        table_counter = 1
+        for raw_poly in layout.detected_polygons:
+            geom = Polygon(raw_poly["coordinates_m"])
+            if not geom.is_valid:
+                geom = simplify_and_orthogonalize_polygon(geom)
+            poly_cls = class_by_poly.get(raw_poly["poly_id"])
+            sem_type = poly_cls.semantic_type if poly_cls else "UNKNOWN"
+            conf_val = poly_cls.confidence if poly_cls else 0.90
+
+            if sem_type in ("TABLE_ROUND", "TABLE_RECT"):
+                code = poly_cls.label if poly_cls and poly_cls.label else f"T{table_counter:02d}"
+                table_counter += 1
+                self.db.add(
+                    VenueTable(
+                        event_id=event_id,
+                        table_code=code,
+                        capacity=raw_poly["capacity"],
+                        geom=polygon_to_geojson(geom),
+                        chair_positions=layout.chair_positions_by_table.get(code, []),
+                    )
+                )
+            else:
+                zone_type = sem_type if sem_type != "UNKNOWN" else "PILLAR_OBSTACLE"
+                self.db.add(
+                    VenueZone(
+                        event_id=event_id,
+                        zone_type=zone_type,
+                        label=poly_cls.label if poly_cls else raw_poly["poly_id"],
+                        geom=polygon_to_geojson(geom),
+                        ai_confidence=conf_val,
+                        needs_review=conf_val < CONFIDENCE_REVIEW_THRESHOLD,
+                        metadata_json={"poly_id": raw_poly["poly_id"], "source": "PERCEPTION_PIPELINE"},
+                    )
+                )
+
+        for pt_poi in layout.mock_gemini_response.point_pois:
+            snapped_pt = snap_poi_to_hall_geometry(
+                (pt_poi.y, pt_poi.x), hall_poly, pt_poi.poi_type
+            )
+            self.db.add(
+                VenueZone(
+                    event_id=event_id,
+                    zone_type=pt_poi.poi_type,
+                    label=pt_poi.label or pt_poi.poi_type,
+                    geom=polygon_to_geojson(snapped_pt),
+                    ai_confidence=pt_poi.confidence,
+                    needs_review=pt_poi.confidence < CONFIDENCE_REVIEW_THRESHOLD,
+                    metadata_json={"norm_yx": [pt_poi.y, pt_poi.x], "source": "PERCEPTION_PIPELINE"},
+                )
+            )
+
+        event.floorplan_status = "AWAITING_HITL"
+        self.db.commit()
+
+        if auto_approve:
+            self.approve_floorplan(event_id, HITLApproveRequest())
+
+        fp_view = self.get_floorplan(event_id)
+        return MediaAnalysisResponseView(
+            event_id=event_id,
+            floorplan_status=fp_view.floorplan_status,
+            media_kind=result.media_kind,
+            view_mode=result.view_mode,  # type: ignore[arg-type]
+            view_ratio=result.view_ratio,
+            scale_m_per_px=result.scale_m_per_px,
+            yolo_counts=result.yolo_counts,
+            bytetrack_unique_counts=result.bytetrack_unique_counts,
+            tables_detected=result.tables_detected,
+            chairs_detected=result.chairs_detected,
+            assumed_pois=layout.assumed_pois,
+            auto_approved=auto_approve,
+            floorplan=fp_view,
         )

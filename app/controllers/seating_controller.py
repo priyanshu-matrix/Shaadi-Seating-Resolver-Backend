@@ -79,12 +79,15 @@ class SeatingController:
         for t in tables:
             seat_views: list[SeatAssignmentView] = []
             used_weight = 0
+            chairs = t.chair_positions or []
             for a in sorted(by_table.get(t.table_id, []), key=lambda item: (item.seat_index or 0)):
                 g = guests_map.get(a.guest_id)
                 if g is None:
                     continue
                 p = parties_map.get(g.party_id) if g.party_id else None
                 used_weight += g.seat_weight
+                seat_idx = a.seat_index or 1
+                seat_xy = chairs[seat_idx - 1] if 1 <= seat_idx <= len(chairs) else None
                 seat_views.append(
                     SeatAssignmentView(
                         guest_id=g.guest_id,
@@ -96,7 +99,8 @@ class SeatingController:
                         is_wheelchair=g.is_wheelchair,
                         is_elderly=g.is_elderly,
                         seat_weight=g.seat_weight,
-                        seat_index=a.seat_index or 1,
+                        seat_index=seat_idx,
+                        seat_xy=seat_xy,
                     )
                 )
             table_views.append(
@@ -107,6 +111,7 @@ class SeatingController:
                     used_seat_weight=used_weight,
                     wheelchair_accessible=t.wheelchair_accessible,
                     pillar_blocked_stage=t.pillar_blocked_stage,
+                    chair_positions=chairs,
                     guests=seat_views,
                 )
             )
